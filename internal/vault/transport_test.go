@@ -45,6 +45,7 @@ import (
 )
 
 func TestVaultTransportReusedForSameMaterial(t *testing.T) {
+	enableTokenCacheForTransport(t)
 	spec := vaultTransportSpec{
 		server:     "https://vault-reuse.example.com",
 		serverName: "vault.internal",
@@ -65,6 +66,7 @@ func TestVaultTransportReusedForSameMaterial(t *testing.T) {
 }
 
 func TestVaultTransportNotReusedWhenMaterialDiffers(t *testing.T) {
+	enableTokenCacheForTransport(t)
 	base := vaultTransportSpec{
 		server:     "https://vault-distinct.example.com",
 		serverName: "vault.internal",
@@ -114,6 +116,7 @@ func TestVaultTransportNotReusedWhenMaterialDiffers(t *testing.T) {
 }
 
 func TestVaultTransportReusedForClientCertificate(t *testing.T) {
+	enableTokenCacheForTransport(t)
 	spec := vaultTransportSpec{
 		server:    "https://vault-mtls.example.com",
 		clientPEM: testClientCertificate,
@@ -124,6 +127,7 @@ func TestVaultTransportReusedForClientCertificate(t *testing.T) {
 }
 
 func TestVaultTransportReusedWhenCABundleComesFromSecret(t *testing.T) {
+	enableTokenCacheForTransport(t)
 	server := "https://vault-ca-source.example.com"
 	inline := vaultTransportSpec{server: server, caPEM: testLeafCertificate}.config(t)
 
@@ -140,12 +144,25 @@ func TestVaultTransportReusedWhenCABundleComesFromSecret(t *testing.T) {
 }
 
 func TestVaultTransportUnixSocketIsNotPooled(t *testing.T) {
+	enableTokenCacheForTransport(t)
 	spec := vaultTransportSpec{server: "unix:///var/run/vault.sock"}
 
 	require.NotSame(t, spec.config(t).HttpClient.Transport, spec.config(t).HttpClient.Transport)
 }
 
+func TestVaultTransportNotPooledWhenTokenCacheIsOff(t *testing.T) {
+	DisableTokenCache()
+	t.Cleanup(DisableTokenCache)
+	spec := vaultTransportSpec{
+		server: "https://vault-private.example.com",
+		caPEM:  testLeafCertificate,
+	}
+
+	require.NotSame(t, spec.config(t).HttpClient.Transport, spec.config(t).HttpClient.Transport)
+}
+
 func TestVaultTransportClientCertificateLoginDoesNotMutateSharedTransport(t *testing.T) {
+	enableTokenCacheForTransport(t)
 	authCert, authKey := mustSelfSignedPEM(t, "auth.example.com")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unreachable", http.StatusInternalServerError)
@@ -391,6 +408,7 @@ func newTestTransportPool(now func() time.Time) *vaultTransportPool {
 }
 
 func TestVaultTransportConcurrentReuse(t *testing.T) {
+	enableTokenCacheForTransport(t)
 	spec := vaultTransportSpec{
 		server:     "https://vault-concurrent.example.com",
 		serverName: "vault.internal",
@@ -428,6 +446,12 @@ type vaultTransportSpec struct {
 	caPEM      string
 	clientPEM  string
 	clientKey  string
+}
+
+func enableTokenCacheForTransport(t *testing.T) {
+	t.Helper()
+	EnableTokenCache(nil)
+	t.Cleanup(DisableTokenCache)
 }
 
 func (s vaultTransportSpec) config(t *testing.T) *vaultapi.Config {

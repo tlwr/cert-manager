@@ -391,7 +391,9 @@ func (v *Vault) newConfig() (*vault.Config, error) {
 	transport := cfg.HttpClient.Transport.(*http.Transport)
 	applyVaultTLS(transport, rootCAs, clientCertificate, serverName)
 
-	if !reuseVaultTransport(cfg.Address) {
+	// Pooling is part of VaultTokenCache. With the cache off, this client
+	// keeps the transport just built.
+	if !reuseVaultTransport(cfg.Address) || !TokenCacheEnabled() {
 		return cfg, nil
 	}
 	key, ok := vaultTransportKeyFor(cfg.Address, serverName, caBundle, clientCertificate)

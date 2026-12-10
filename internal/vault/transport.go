@@ -28,8 +28,11 @@ import (
 )
 
 // sharedVaultTransports reuses one *http.Transport for every Vault client that
-// dials the same server with the same TLS material. The transport owns the
-// connection pool, so later sign and login calls can reuse TLS sessions.
+// dials the same server with the same TLS material, while the token cache is
+// on. The controller enables that cache only when the VaultTokenCache gate is
+// set. With the cache off, each client keeps the transport newConfig built.
+// The transport owns the connection pool, so later sign and login calls can
+// reuse TLS sessions.
 //
 // A transport is published only after its TLS config has been set. Callers
 // must not mutate it afterwards. Client-certificate login clones the transport
