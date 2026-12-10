@@ -1116,17 +1116,19 @@ func TestRequestTokenWithAWSAuthAmbientCredentialsGate(t *testing.T) {
 		canUseAmbientCredentials: false,
 	}
 
-	// The fake client errors on any RawRequest; the gate must fire before the
-	// login request is ever sent, so that error would indicate the gate was
-	// bypassed.
+	// The fake client errors on any login call. The gate must fire before that
+	// call, so the error would mean the gate was bypassed.
 	_, _, err := v.requestTokenWithAWSAuth(t.Context(), &vaultfake.FakeClient{T: t}, awsIssuer.GetSpec().Vault.Auth.AWS)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cannot authenticate to Vault using ambient AWS credentials")
 }
 
 // Verifies the path that requestTokenWithAWSAuth sends the login to, including the
-// default mount path.
+// default mount path. The cache is on, so the login is the RawRequest that
+// keeps auth.num_uses.
 func TestRequestTokenWithAWSAuthLoginPath(t *testing.T) {
+	EnableTokenCache(nil)
+	t.Cleanup(DisableTokenCache)
 	// The ambient credentials resolve from the environment without a network call.
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
@@ -1180,6 +1182,47 @@ func TestRequestTokenWithAWSAuthLoginPath(t *testing.T) {
 			assert.Equal(t, tt.wantPath, gotPath)
 		})
 	}
+}
+
+func TestRequestTokenWithAWSAuthUsesWriteWhenCacheIsOff(t *testing.T) {
+	DisableTokenCache()
+	t.Cleanup(DisableTokenCache)
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+	awsIssuer := gen.Issuer("vault-issuer",
+		gen.SetIssuerVault(cmapiv1.VaultIssuer{
+			CABundle: []byte(testLeafCertificate),
+			Auth: cmapiv1.VaultAuth{
+				AWS: &cmapiv1.VaultAWSAuth{Role: "vault-aws-role"},
+			},
+		}),
+	)
+	v := &Vault{
+		namespace:                "test-namespace",
+		issuer:                   awsIssuer,
+		canUseAmbientCredentials: true,
+	}
+
+	var gotPath string
+	client := &vaultfake.FakeClient{
+		T: t,
+		WriteFn: func(path string, data map[string]any) (*vault.Secret, error) {
+			gotPath = path
+			require.Equal(t, "vault-aws-role", data["role"])
+			return &vault.Secret{Auth: &vault.SecretAuth{ClientToken: "token"}}, nil
+		},
+	}
+
+	token, lease, err := v.requestTokenWithAWSAuth(t.Context(), client, awsIssuer.GetSpec().Vault.Auth.AWS)
+	require.NoError(t, err)
+	assert.Equal(t, "token", token)
+	assert.Zero(t, lease)
+	// An empty mount is defaulted to "/v1/auth/aws" before Write. Logical
+	// Write prepends "/v1/" itself, so the path it receives has no prefix.
+	assert.Equal(t, awsLoginPath("/v1/auth/aws"), gotPath)
 }
 
 type testAppRoleRefT struct {

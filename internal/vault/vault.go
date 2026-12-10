@@ -69,6 +69,7 @@ type Client interface {
 	RawRequest(r *vault.Request) (*vault.Response, error)
 	SetToken(v string)
 	CloneConfig() *vault.Config
+	Write(path string, data map[string]any) (*vault.Secret, error)
 }
 
 // vaultClientWrapper wraps *vault.Client to satisfy the Client interface.
@@ -76,10 +77,15 @@ type vaultClientWrapper struct {
 	*vault.Client
 }
 
+func (w *vaultClientWrapper) Write(path string, data map[string]any) (*vault.Secret, error) {
+	return w.Client.Logical().Write(path, data)
+}
+
 // awsLoginPath returns the login path of the AWS auth method mounted at
-// mountPath, without a leading "/v1/". The login request joins that prefix
-// itself. A mount path such as the default "/v1/auth/aws" must lose its
-// "/v1", otherwise the login request goes to "/v1/v1/auth/aws/login".
+// mountPath, without a leading "/v1/". Logical Write prepends "/v1/" itself.
+// The cached login joins that prefix onto this path for RawRequest. A mount
+// path such as the default "/v1/auth/aws" must lose its "/v1", otherwise the
+// login request goes to "/v1/v1/auth/aws/login".
 //
 // A mount path without the "/v1" prefix, such as "auth/aws", is accepted too. As
 // a result a mount whose own name starts with "v1/" has to be written with the
@@ -907,9 +913,32 @@ func (v *Vault) requestTokenWithAWSAuth(ctx context.Context, client Client, awsA
 	}
 	loginData["role"] = awsAuth.Role
 
-	// Logical Write parses the body into api.Secret and drops auth.num_uses.
-	// RawRequest keeps the body so a use-limited token is not cached. PUT is
-	// the method Logical Write sends.
+	// With the cache off, use Logical Write, as before the cache. Write
+	// parses the body into api.Secret and drops auth.num_uses. With the
+	// cache on, RawRequest keeps the body so a use limit is visible.
+	if !TokenCacheEnabled() {
+		return awsTokenFromWrite(client, mountPath, loginData)
+	}
+	return awsTokenFromRawRequest(client, mountPath, loginData)
+}
+
+func awsTokenFromWrite(client Client, mountPath string, loginData map[string]any) (string, time.Duration, error) {
+	secret, err := client.Write(awsLoginPath(mountPath), loginData)
+	if err != nil {
+		return "", 0, fmt.Errorf("error calling Vault server: %w", err)
+	}
+	if secret == nil {
+		return "", 0, fmt.Errorf("vault returned empty secret")
+	}
+	token, err := secret.TokenID()
+	if err != nil {
+		return "", 0, fmt.Errorf("unable to read token: %s", err.Error())
+	}
+	// The lease is unused while the cache is off. Secret has no num_uses.
+	return token, 0, nil
+}
+
+func awsTokenFromRawRequest(client Client, mountPath string, loginData map[string]any) (string, time.Duration, error) {
 	request := client.NewRequest("PUT", path.Join("/v1", awsLoginPath(mountPath)))
 	if err := request.SetJSONBody(loginData); err != nil {
 		return "", 0, fmt.Errorf("error encoding Vault parameters: %s", err.Error())
@@ -926,7 +955,6 @@ func (v *Vault) requestTokenWithAWSAuth(ctx context.Context, client Client, awsA
 	if err != nil {
 		return "", 0, err
 	}
-
 	return token, lease, nil
 }
 
